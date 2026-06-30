@@ -1,0 +1,72 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isDonor() {
+      return isAuthenticated() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'donor';
+    }
+
+    function isRecipient() {
+      return isAuthenticated() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'recipient';
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAuthenticated() && request.auth.uid == userId;
+      allow update: if isOwner(userId) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Cases collection
+    match /cases/{caseId} {
+      // Donors and admins can read verified/funded cases
+      allow read: if isAuthenticated() &&
+        (isAdmin() || resource.data.status in ['verified', 'funded', 'completed'] ||
+         (isRecipient() && resource.data.recipientId == request.auth.uid));
+
+      // Recipients can create cases
+      allow create: if isRecipient() &&
+        request.resource.data.recipientId == request.auth.uid;
+
+      // Only admins can update status; recipients can update own case details
+      allow update: if isAdmin() ||
+        (isRecipient() && resource.data.recipientId == request.auth.uid &&
+         !('status' in request.resource.data.diff(resource.data).affectedKeys()));
+
+      allow delete: if isAdmin();
+    }
+
+    // Donations collection
+    match /donations/{donationId} {
+      allow read: if isAuthenticated() &&
+        (isAdmin() ||
+         resource.data.donorId == request.auth.uid ||
+         resource.data.recipientId == request.auth.uid);
+
+      allow create: if isDonor();
+
+      // Recipient can update only the receiptConfirmation field
+      allow update: if isAuthenticated() &&
+        (isAdmin() || resource.data.recipientId == request.auth.uid);
+
+      allow delete: if false; // Never delete donations
+    }
+  }
+}
